@@ -19,3 +19,270 @@ skidannia_filtra_vodi:
       entity_id: input_datetime.data_ostannoi_zamini_filtra_vodi
     data:
       date: '{{ now().strftime(''%Y-%m-%d'') }}'
+energozvit:
+  alias: Енергозвіт у Telegram
+  description: 'Короткий енергозвіт (tyzhden: минулий тиждень; potochnyi: поточний
+    тиждень до вчора) або детальний (detalno). Дані з довгострокової статистики. Поле
+    nadislaty, текст повертається в response.'
+  fields:
+    nadislaty:
+      default: true
+      name: Надіслати в Telegram
+      selector:
+        boolean: {}
+    rezhym:
+      default: tyzhden
+      name: Режим
+      selector:
+        select:
+          options:
+          - tyzhden
+          - potochnyi
+          - detalno
+  icon: mdi:lightning-bolt-circle
+  max: 3
+  mode: queued
+  sequence:
+  - variables:
+      nadislaty: '{{ nadislaty | default(true) }}'
+      rezhym: '{{ rezhym | default(''tyzhden'') }}'
+      vstart: '{%- set T0 = today_at() -%}{%- set WS = T0 - timedelta(days=T0.weekday())
+        -%}{%- set MS = T0.replace(day=1) -%}{%- set PMS = (MS - timedelta(days=1)).replace(day=1)
+        -%}{%- set PPMS = (PMS - timedelta(days=1)).replace(day=1) -%}{%- set m =
+        PMS if T0.day > 1 else PPMS -%}{{ ([WS - timedelta(days=28), m] | min).strftime(''%Y-%m-%d
+        %H:%M:%S'') }}'
+  - action: recorder.get_statistics
+    alias: Добова статистика
+    data:
+      period: day
+      start_time: '{{ vstart }}'
+      statistic_ids:
+      - sensor.koridor_vkhid_vvidnii_shchitok_merezha_dvozonnii_day
+      - sensor.koridor_vkhid_vvidnii_shchitok_merezha_dvozonnii_night
+      - sensor.tualet_boiler_energiia_rozrakhunok
+      - sensor.vanna_pralka_energiia_rozrakhunok
+      - sensor.garderobna_enerdzhivampir_zhivlennia
+      - sensor.river_600_in_zhivlennia
+      types:
+      - change
+      - mean
+    response_variable: d
+  - action: recorder.get_statistics
+    alias: Погодинна статистика бойлера і пралки (день/ніч)
+    data:
+      period: hour
+      start_time: '{{ vstart }}'
+      statistic_ids:
+      - sensor.tualet_boiler_energiia_rozrakhunok
+      - sensor.vanna_pralka_energiia_rozrakhunok
+      types:
+      - change
+    response_variable: h
+  - alias: Погодинна статистика мережі і River (фон уночі без River)
+    action: recorder.get_statistics
+    data:
+      start_time: '{{ (today_at() - timedelta(days=today_at().weekday() + 14)).strftime(''%Y-%m-%d
+        %H:%M:%S'') }}'
+      statistic_ids:
+      - sensor.vvidnii_shchitok_energiia
+      - sensor.river_600_in_zhivlennia
+      period: hour
+      types:
+      - change
+      - mean
+    response_variable: hg
+  - variables:
+      msg: "{%- macro fon(rows, a, b) -%}\n{%- set n = namespace(v=[]) -%}\n{%- for
+        x in rows -%}{%- if a <= x[0] < b -%}{%- set n.v = n.v + [x[1]] -%}{%- endif
+        -%}{%- endfor -%}\n{%- set s = n.v | sort -%}\n{{- ((s[(s | length) // 2]
+        * 1000) if s | length > 0 else 0) | round(0) | int -}}\n{%- endmacro -%}\n{%-
+        macro cost(p, td, tn) -%}{{ p.gd * td + p.gn * tn }}{%- endmacro -%}\n{%-
+        macro dot(x, y) -%}\n{%- if y > 0.05 -%}{%- set p = (x - y) / y * 100 -%}{{
+        '\U0001F7E2' if p <= -3 else ('\U0001F534' if p >= 3 else '\U0001F7E1') }}{%-
+        else -%}⚪{%- endif -%}\n{%- endmacro -%}\n{%- macro arr(x, y) -%}\n{%- if
+        y > 0.05 -%}{%- set p = ((x - y) / y * 100) | round(0) | int -%}{{ ('↑' ~
+        p ~ '%') if p > 0 else (('↓' ~ (p | abs) ~ '%') if p < 0 else '±0%') }}{%-
+        else -%}н/д{%- endif -%}\n{%- endmacro -%}\n{%- macro bar(v, tot) -%}\n{%-
+        set k = ((v / tot * 10) | round(0) | int) if tot > 0 else 0 -%}{{ '▓' * k
+        ~ '░' * (10 - k) }}\n{%- endmacro -%}\n{%- macro sd(rows, a, b, k) -%}\n{%-
+        set n = namespace(s=0.0) -%}\n{%- for r in rows -%}\n{%- if r[k] is number
+        -%}\n{%- set t = as_timestamp(r.start) -%}\n{%- if a <= t < b -%}{%- set n.s
+        = n.s + r[k] -%}{%- endif -%}\n{%- endif -%}\n{%- endfor -%}\n{{- n.s -}}\n{%-
+        endmacro -%}\n{%- macro sh(rows, a, b) -%}\n{%- set n = namespace(s=0.0) -%}\n{%-
+        for x in rows -%}{%- if x[2] and a <= x[0] < b -%}{%- set n.s = n.s + x[1]
+        -%}{%- endif -%}{%- endfor -%}\n{{- n.s -}}\n{%- endmacro -%}\n{%- macro cz(rows,
+        a, b) -%}\n{%- set n = namespace(c=0) -%}\n{%- for r in rows -%}{%- set t
+        = as_timestamp(r.start) -%}{%- if a <= t < b and (r.mean is not number or
+        r.mean < 1) -%}{%- set n.c = n.c + 1 -%}{%- endif -%}{%- endfor -%}\n{{- n.c
+        -}}\n{%- endmacro -%}\n{%- macro per(S, hb, hw, a, b) -%}\n{%- set fz = cz(S.get('sensor.garderobna_enerdzhivampir_zhivlennia',
+        []), a, b) | int(0) -%}\n{%- set gd = sd(S.get('sensor.koridor_vkhid_vvidnii_shchitok_merezha_dvozonnii_day',
+        []), a, b, 'change') | float(0) * (states('input_number.tomzn_koefitsiient')
+        | float(1)) -%}\n{%- set gn = sd(S.get('sensor.koridor_vkhid_vvidnii_shchitok_merezha_dvozonnii_night',
+        []), a, b, 'change') | float(0) * (states('input_number.tomzn_koefitsiient')
+        | float(1)) -%}\n{%- set bt = sd(S.get('sensor.tualet_boiler_energiia_rozrakhunok',
+        []), a, b, 'change') | float(0) -%}\n{%- set wt = sd(S.get('sensor.vanna_pralka_energiia_rozrakhunok',
+        []), a, b, 'change') | float(0) -%}\n{%- set f = (sd(S.get('sensor.garderobna_enerdzhivampir_zhivlennia',
+        []), a, b, 'mean') | float(0)) * 0.024 -%}\n{%- set rv = (sd(S.get('sensor.river_600_in_zhivlennia',
+        []), a, b, 'mean') | float(0)) * 0.024 -%}\n{%- set bd = sh(hb, a, b) | float(0)
+        -%}\n{%- set wd = sh(hw, a, b) | float(0) -%}\n{{- {'gd': gd, 'gn': gn, 'b':
+        bt, 'bd': bd, 'w': wt, 'wd': wd, 'f': f, 'r': rv, 'fz': fz} | to_json -}}\n{%-
+        endmacro -%}\n{%- macro pct(x, y) -%}\n{%- if y > 0.05 -%}{%- set p = ((x
+        - y) / y * 100) | round(0) | int -%}{{ ('+' if p > 0 else ('−' if p < 0 else
+        '±')) ~ (p | abs) ~ '%' }}{%- else -%}н/д{%- endif -%}\n{%- endmacro -%}\n{%-
+        macro tbl(p, q, l1, l2) -%}\n{%- set pt = p.gd + p.gn -%}{%- set qt = q.gd
+        + q.gn -%}\n{%- set po = [pt - p.b - p.w - p.f - p.r, 0] | max -%}\n{%- set
+        qo = [qt - q.b - q.w - q.f - q.r, 0] | max -%}\n<pre>{{ '%-11s%7s%7s%6s' |
+        format('кВт·год', l1, l2, 'Δ') }}\n{%- set fok = (p.fz | int(0)) == 0 and
+        (q.fz | int(0)) == 0 -%}\n{%- for row in [['Бойлер', p.b, q.b, true], ['Пралка',
+        p.w, q.w, true], ['Холодильник', p.f, q.f, fok], ['River', p.r, q.r, true],
+        ['Інше', po, qo, fok], ['Разом', pt, qt, true]] %}\n{{ '%-11s%7.1f%7.1f%6s'
+        | format(row[0], row[1], row[2], pct(row[1], row[2]) if row[3] else 'н/д')
+        }}\n{%- endfor %}</pre>\n{%- if not fok %}\n<i>Холодильник: у порівнянні є
+        дні без даних (облік з 08.10.2026), Δ холодильника та «Іншого» не показано.</i>\n{%-
+        endif %}\n{%- endmacro -%}\n{%- macro summ(p, q, td, tn, nd) -%}\n{%- set
+        pt = p.gd + p.gn -%}{%- set qt = q.gd + q.gn -%}\n{%- set pc = p.gd * td +
+        p.gn * tn -%}{%- set qc = q.gd * td + q.gn * tn -%}\nВсього <b>{{ '%.1f' |
+        format(pt) }} кВт·год</b> · <b>{{ pc | round(0) | int }} грн</b>\nПорівняння:
+        {{ '%.1f' | format(qt) }} кВт·год · {{ qc | round(0) | int }} грн → <b>{{
+        pct(pt, qt) }}</b> кВт·год, <b>{{ pct(pc, qc) }}</b> грн\n☀️ День {{ '%.1f'
+        | format(p.gd) }} · \U0001F319 Ніч {{ '%.1f' | format(p.gn) }} (ніч {{ ((p.gn
+        / pt * 100) | round(0) | int) if pt > 0 else 0 }}%, було {{ ((q.gn / qt *
+        100) | round(0) | int) if qt > 0 else 0 }}%)\nСередньо {{ '%.1f' | format(pt
+        / nd if nd > 0 else 0) }} кВт·год/добу · {{ ((pc / pt) if pt > 0 else 0) |
+        round(2) }} грн/кВт·год\n{%- endmacro -%}\n{%- set td = states('input_number.tarif_den')
+        | float(4.32) -%}\n{%- set tn = states('input_number.tarif_nich') | float(2.16)
+        -%}\n{%- set S = d.statistics -%}\n{%- set rv = namespace(p=[]) -%}\n{%- for
+        r in hg.statistics.get('sensor.river_600_in_zhivlennia', []) -%}{%- if r.mean
+        is number -%}{%- set rv.p = rv.p + [[r.start | string, r.mean]] -%}{%- endif
+        -%}{%- endfor -%}\n{%- set RV = dict(rv.p) -%}\n{%- set H0 = namespace(g=[])
+        -%}\n{%- for r in hg.statistics.get('sensor.vvidnii_shchitok_energiia', [])
+        -%}\n{%- if r.change is number -%}\n{%- set lt = as_datetime(r.start | string)
+        | as_local -%}\n{%- if lt.hour in [1, 2, 3] and r.change > 0.03 -%}{%- set
+        H0.g = H0.g + [[as_timestamp(lt), [r.change * (states('input_number.tomzn_koefitsiient')
+        | float(1)) - (RV.get(r.start | string, 0) / 1000), 0] | max]] -%}{%- endif
+        -%}\n{%- endif -%}\n{%- endfor -%}\n\n{%- set hn = namespace(b=[], w=[]) -%}\n{%-
+        for r in h.statistics.get('sensor.tualet_boiler_energiia_rozrakhunok', [])
+        -%}\n{%- if r.change is number and r.change > 0.001 -%}\n{%- set lt = as_datetime(r.start
+        | string) | as_local -%}\n{%- set hn.b = hn.b + [[as_timestamp(lt), r.change,
+        7 <= lt.hour < 23]] -%}\n{%- endif -%}\n{%- endfor -%}\n{%- for r in h.statistics.get('sensor.vanna_pralka_energiia_rozrakhunok',
+        []) -%}\n{%- if r.change is number and r.change > 0.001 -%}\n{%- set lt =
+        as_datetime(r.start | string) | as_local -%}\n{%- set hn.w = hn.w + [[as_timestamp(lt),
+        r.change, 7 <= lt.hour < 23]] -%}\n{%- endif -%}\n{%- endfor -%}\n{%- set
+        gen = ['', 'січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня',
+        'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'] -%}\n{%- set nom = ['',
+        'Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень', 'Липень',
+        'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'] -%}\n{%- set T0 =
+        today_at() -%}\n{%- set WS = T0 - timedelta(days=T0.weekday()) -%}\n{%- set
+        MS = T0.replace(day=1) -%}\n{%- set PMS = (MS - timedelta(days=1)).replace(day=1)
+        -%}\n{%- set PPMS = (PMS - timedelta(days=1)).replace(day=1) -%}\n{%- set
+        cur = (rezhym == 'potochnyi') and (T0 > WS) -%}\n{%- if cur -%}\n{%- set A1
+        = WS -%}{%- set A2 = T0 -%}\n{%- set wtitle = 'Поточний тиждень (Пн–вчора)'
+        -%}\n{%- else -%}\n{%- set A1 = WS - timedelta(days=7) -%}{%- set A2 = WS
+        -%}\n{%- set wtitle = 'Минулий тиждень' -%}\n{%- endif -%}\n{%- set B1 = A1
+        - timedelta(days=7) -%}{%- set B2 = A2 - timedelta(days=7) -%}\n{%- set wd_n
+        = (A2 - A1).days -%}\n{%- set nd = (T0 - MS).days -%}\n{%- if nd > 0 -%}\n{%-
+        set M1 = MS -%}{%- set M2 = T0 -%}{%- set N1 = PMS -%}{%- set N2 = [PMS +
+        timedelta(days=nd), MS] | min -%}\n{%- set mtitle = '1–' ~ nd ~ ' ' ~ gen[MS.month]
+        ~ ' проти 1–' ~ (N2 - N1).days ~ ' ' ~ gen[PMS.month] -%}\n{%- else -%}\n{%-
+        set M1 = PMS -%}{%- set M2 = MS -%}{%- set N1 = PPMS -%}{%- set N2 = PMS -%}\n{%-
+        set mtitle = nom[PMS.month] ~ ' проти ' ~ (nom[PPMS.month] | lower) -%}\n{%-
+        endif -%}\n{%- set md_n = (M2 - M1).days -%}\n{%- set pa = per(S, hn.b, hn.w,
+        as_timestamp(A1), as_timestamp(A2)) | from_json -%}\n{%- set pb = per(S, hn.b,
+        hn.w, as_timestamp(B1), as_timestamp(B2)) | from_json -%}\n{%- set ma = per(S,
+        hn.b, hn.w, as_timestamp(M1), as_timestamp(M2)) | from_json -%}\n{%- set mb
+        = per(S, hn.b, hn.w, as_timestamp(N1), as_timestamp(N2)) | from_json -%}\n{%-
+        if rezhym == 'detalno' -%}\n⚡ <b>Енергозвіт</b> · {{ now().strftime('%d.%m.%Y')
+        }}\n\n<b>\U0001F4C5 {{ wtitle }}</b> {{ A1.strftime('%d.%m') }}–{{ (A2 - timedelta(days=1)).strftime('%d.%m')
+        }} проти {{ B1.strftime('%d.%m') }}–{{ (B2 - timedelta(days=1)).strftime('%d.%m')
+        }}\n{{ summ(pa, pb, td, tn, wd_n) }}\n{{ tbl(pa, pb, 'Цей', 'Попер') }}\n{%-
+        if rezhym == 'potochnyi' %}\n{%- set ty = per(S, hn.b, hn.w, as_timestamp(T0),
+        as_timestamp(now())) | from_json %}\n\U0001F550 Сьогодні до {{ now().strftime('%H')
+        }}:00: {{ '%.1f' | format(ty.gd + ty.gn) }} кВт·год · {{ (ty.gd * td + ty.gn
+        * tn) | round(0) | int }} грн (бойлер {{ '%.1f' | format(ty.b) }})\n{%- endif
+        %}\n\n<b>\U0001F5D3 Місяць: {{ mtitle }}</b>\n{{ summ(ma, mb, td, tn, md_n)
+        }}\n{{ tbl(ma, mb, 'Цей', 'Попер') }}\n{%- if nd > 0 %}\n{%- set dim = ((MS
+        + timedelta(days=32)).replace(day=1) - MS).days %}\n{%- set mc = ma.gd * td
+        + ma.gn * tn %}\n\U0001F4C8 Прогноз на {{ nom[MS.month] | lower }}: ≈{{ (mc
+        / nd * dim) | round(0) | int }} грн ({{ ((ma.gd + ma.gn) / nd * dim) | round(0)
+        | int }} кВт·год)\n{%- endif %}\n\n<b>\U0001F4A1 Що видно</b>\n{%- set bs
+        = (pa.bd / pa.b * 100) if pa.b > 0 else 0 %}\n{%- set bsq = (pb.bd / pb.b
+        * 100) if pb.b > 0 else 0 %}\n• Бойлер: {{ '%.1f' | format(pa.b) }} кВт·год,
+        за денним тарифом {{ bs | round(0) | int }}% (було {{ bsq | round(0) | int
+        }}%). Перенесення денного нагріву на ніч дало б ≈{{ (pa.bd * (td - tn)) |
+        round(0) | int }} грн за цей період.\n{%- set po = [pa.gd + pa.gn - pa.b -
+        pa.w - pa.f - pa.r, 0] | max %}\n{%- set qo = [pb.gd + pb.gn - pb.b - pb.w
+        - pb.f - pb.r, 0] | max %}\n{%- set ch = [[(pa.b - pb.b) | abs, 'Бойлер',
+        pa.b - pb.b], [(pa.w - pb.w) | abs, 'Пралка', pa.w - pb.w], [(pa.f - pb.f)
+        | abs, 'Холодильник', pa.f - pb.f], [(pa.r - pb.r) | abs, 'River', pa.r -
+        pb.r], [(po - qo) | abs, 'Інше', po - qo]] | sort(reverse=true) | first %}\n•
+        Найбільша зміна: {{ ch[1] }} {{ ('+' if ch[2] >= 0 else '−') ~ ('%.1f' | format(ch[2]
+        | abs)) }} кВт·год.\n• «Інше» (світло, кухня, ТБ, сервер тощо): середньо {{
+        (po / (wd_n * 24) * 1000) | round(0) | int if wd_n > 0 else 0 }} Вт, було
+        {{ (qo / (wd_n * 24) * 1000) | round(0) | int if wd_n > 0 else 0 }} Вт.\n•
+        Холодильник: {{ '%.2f' | format(pa.f / wd_n if wd_n > 0 else 0) }} кВт·год/добу{{
+        ' ⚠️ вище норми ≈0.7' if wd_n > 0 and pa.f / wd_n > 0.9 else ' (норма ≈0.7)'
+        }}.\n{%- if pa.w > 0.1 %}\n• Пралка: за денним тарифом {{ ((pa.wd / pa.w *
+        100) | round(0) | int) }}% ({{ '%.1f' | format(pa.wd) }} кВт·год).\n{%- endif
+        %}\n\n<i>Тарифи {{ td }} / {{ tn }} грн. Мережа за TOMZN з поправкою ×{{ states('input_number.tomzn_koefitsiient')
+        | float(1) }} (звірка зі щитовим лічильником); холодильник і River за середньою
+        потужністю. Блекаути: споживання від станцій не враховане.</i>\n{%- else -%}\n{#-
+        ===== періоди ===== -#}\n{%- set avgp = (16 * td + 8 * tn) / 24 -%}\n{%- set
+        ca = cost(pa, td, tn) | float -%}{%- set cb = cost(pb, td, tn) | float -%}\n{%-
+        set ta = pa.gd + pa.gn -%}{%- set tb = pb.gd + pb.gn -%}\n{%- set cma = cost(ma,
+        td, tn) | float -%}{%- set cmb = cost(mb, td, tn) | float -%}\n{%- set wk
+        = namespace(c=[]) -%}\n{%- for i in [4, 3, 2, 1] -%}\n{%- set w1 = WS - timedelta(days=7
+        * i) -%}{%- set w2 = WS - timedelta(days=7 * (i - 1)) -%}\n{%- set q = per(S,
+        hn.b, hn.w, as_timestamp(w1), as_timestamp(w2)) | from_json -%}\n{%- set wk.c
+        = wk.c + [cost(q, td, tn) | float] -%}\n{%- endfor -%}\n{%- set last = wk.c[-1]
+        -%}{%- set prev3 = (wk.c[0] + wk.c[1] + wk.c[2]) / 3 -%}\n{%- set trend =
+        '\U0001F4C9' if last < prev3 * 0.97 else ('\U0001F4C8' if last > prev3 * 1.03
+        else '➡️') -%}\n{%- set fa = fon(H0.g, as_timestamp(A1), as_timestamp(A2))
+        | int -%}\n{%- set fb = fon(H0.g, as_timestamp(B1), as_timestamp(B2)) | int
+        -%}\n{%- set fok = (pa.fz | int(0)) == 0 and (pb.fz | int(0)) == 0 -%}\n{%-
+        set oa = [ta - pa.b - pa.w - pa.f - pa.r, 0] | max -%}\n{%- set ob = [tb -
+        pb.b - pb.w - pb.f - pb.r, 0] | max -%}\n{#- ===== повідомлення ===== -#}\n⚡
+        <b>Енергія · {{ A1.strftime('%d.%m') }}–{{ (A2 - timedelta(days=1)).strftime('%d.%m')
+        }}</b>{{ ' (Пн–вчора)' if cur else '' }}\n{{ dot(ca, cb) }} <b>{{ ca | round(0)
+        | int }} грн</b> · {{ '%.0f' | format(ta) }} кВт·год · <b>{{ arr(ca, cb) }}</b>
+        до {{ 'тих самих днів ' if cur else '' }}мин. тижня\n{{ trend }} 4 тижні:
+        {{ wk.c | map('round', 0) | map('int') | join(' → ') }} грн\n<pre>\n{%- for
+        row in [['Інше', oa, ob, fok], ['Бойлер', pa.b, pb.b, true], ['Холодильн',
+        pa.f, pb.f, fok], ['River', pa.r, pb.r, true], ['Пралка', pa.w, pb.w, true]]
+        | sort(attribute='1', reverse=true) -%}\n{{ '%-9s %s %3d%% %5s' | format(row[0],
+        bar(row[1], ta), ((row[1] / ta * 100) | round(0) | int) if ta > 0 else 0,
+        arr(row[1], row[2]) if row[3] else 'н/д') }}{{ '\\n' if not loop.last else
+        '' }}\n{%- endfor %}</pre>\n\U0001F319 Ніч {{ ((pa.gn / ta * 100) | round(0)
+        | int) if ta > 0 else 0 }}% енергії (було {{ ((pb.gn / tb * 100) | round(0)
+        | int) if tb > 0 else 0 }}%) · \U0001F4A4 Фон уночі {{ fa }} Вт (було {{ fb
+        }})\n{%- if nd > 0 %}\n{%- set dim = ((MS + timedelta(days=32)).replace(day=1)
+        - MS).days %}\n\U0001F5D3 {{ nom[MS.month] }}: {{ dot(cma, cmb) }} {{ cma
+        | round(0) | int }} грн за {{ nd }} дн. ({{ arr(cma, cmb) }} до {{ gen[PMS.month]
+        }}) · прогноз ≈{{ (cma / nd * dim) | round(-1) | int }} грн\n{%- else %}\n\U0001F5D3
+        {{ nom[PMS.month] }}: {{ dot(cma, cmb) }} {{ cma | round(0) | int }} грн ({{
+        arr(cma, cmb) }} до {{ nom[PPMS.month] | lower }})\n{%- endif %}\n{#- =====
+        одна головна порада ===== -#}\n{%- set fdn = (pa.f / wd_n) if wd_n > 0 else
+        0 -%}\n{%- set bsave = pa.bd * (td - tn) * 30 / wd_n if wd_n > 0 else 0 -%}\n{%-
+        set fsave = fa * 0.72 * avgp -%}\n{%- if fok and fdn > 0.9 %}\n\U0001F4A1
+        Холодильник {{ '%.2f' | format(fdn) }} кВт·год/добу при нормі ≈0.7: перевір
+        ущільнювач і чи не стоїть близько до тепла.\n{%- elif fb > 0 and fa > fb *
+        1.15 %}\n\U0001F4A1 Фон уночі зріс на {{ fa - fb }} Вт: схоже, щось лишається
+        увімкненим. Це ≈{{ ((fa - fb) * 0.72 * avgp) | round(0) | int }} грн/міс.\n{%-
+        elif bsave > 50 %}\n\U0001F4A1 Бойлер: {{ ((pa.bd / pa.b * 100) | round(0)
+        | int) if pa.b > 0 else 0 }}% нагріву за денним тарифом. Перенесення на ніч
+        дало б ≈{{ bsave | round(-1) | int }} грн/міс.\n{%- else %}\n\U0001F4A1 Фон
+        {{ fa }} Вт цілодобово коштує ≈{{ fsave | round(-1) | int }} грн/міс: найбільший
+        резерв економії.\n{%- endif %}\n<i>Мережа з поправкою TOMZN ×{{ states('input_number.tomzn_koefitsiient')
+        | float(1) }} · деталі: /energy_full</i>\n{%- endif %}\n"
+  - if:
+    - condition: template
+      value_template: '{{ nadislaty }}'
+    then:
+    - action: telegram_bot.send_message
+      data:
+        chat_id: 605056541
+        message: '{{ msg }}'
+        parse_mode: html
+  - variables:
+      result: '{{ {''message'': msg} }}'
+  - response_variable: result
+    stop: ok
