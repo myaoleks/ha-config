@@ -2272,3 +2272,206 @@
           entity_id: input_number.fon_ostannie_znachennia
   max: 5
   mode: queued
+- id: '1796157189100'
+  alias: 'Резерв: Станцію не вимкнено після повернення мережі'
+  description: 'Аудит 01.12.2026: після блекауту Delta 2 Max лишилась увімкненою з
+    AC без навантаження (налаштування AC timeout = Never) і втратила 41→24% за 10
+    год (~35 Вт холостого ходу). S1 живиться від виходу AC станції, тому напруга на
+    S1 при стані «Мережа» означає, що станцію не вимкнули. Повідомлення через 20 хв
+    після повернення на мережу, потім кожні 2 год з 08:00 до 22:30. Не надсилає, якщо
+    станція заряджається (хмара Delta 2 Max показує вхід AC понад 50 Вт).'
+  triggers:
+  - entity_id: input_select.stan_zhivlennia
+    for:
+      minutes: 20
+    id: pershe
+    to: Мережа
+    trigger: state
+  - hours: /2
+    id: povtor
+    minutes: 5
+    trigger: time_pattern
+  conditions:
+  - condition: state
+    entity_id: input_select.stan_zhivlennia
+    for:
+      minutes: 20
+    state: Мережа
+  - above: 100
+    condition: numeric_state
+    entity_id: sensor.rezerv_s1_napruga
+    note: S1 на зв'язку і під напругою = AC станції увімкнений
+  - below: 30
+    condition: numeric_state
+    entity_id: sensor.rezerv_s1_zhivlennia
+  - condition: not
+    conditions:
+    - above: 50
+      condition: numeric_state
+      entity_id: sensor.delta_2_max_ac_in_power
+    note: 'Станція заряджається: не нагадувати'
+  - condition: or
+    conditions:
+    - condition: trigger
+      id: pershe
+    - after: 08:00:00
+      before: '22:30:00'
+      condition: time
+  actions:
+  - variables:
+      soc: '{% set s = states.sensor.delta_2_max_battery_level %}{% if s is not none
+        and s.state | is_number and (now() - s.last_reported).total_seconds() < 3600
+        %}{{ s.state }}{% else %}{% endif %}'
+      z_merezhi: '{{ as_timestamp(states.input_select.stan_zhivlennia.last_changed)
+        | timestamp_custom(''%H:%M'') }}'
+  - action: telegram_bot.send_message
+    data:
+      chat_id: 605056541
+      message: "\U0001F50B <b>Резерв</b>: станція досі увімкнена, хоча живлення від
+        мережі з {{ z_merezhi }}.\nНавантаження немає, інвертор витрачає ~30-35 Вт{%
+        if soc != '' %}, заряд Delta 2 Max {{ soc }}% (≈−1.7%/год){% endif %}.\nВимкніть
+        станцію (або AC) чи поставте її на заряд."
+      parse_mode: html
+  mode: single
+- id: '1796158532827'
+  alias: 'Балкон: Захист овочів від морозу'
+  description: 'Датчик Tuya (хмара) sensor.datchik_t_h_* на балконі з 13.10.2026.
+    Балкон тепліший за вулицю ≈на 10 °C (01.12: балкон 4.7, надворі −5.3). 20:00:
+    якщо мінімум прогнозу met.no на 12 год не вище input_number.balkon_porig_prognozu_morozu
+    (−12, припущення, уточнити після перших морозів), попередження. Факт: нижче 2
+    °C і нижче 0 °C (10 хв), повтор кожні 2 год, поки нижче 0. Сторож: датчик мовчить
+    понад 4 год, батарейка low.'
+  triggers:
+  - at: '20:00:00'
+    id: prognoz
+    trigger: time
+  - below: 2
+    entity_id: sensor.datchik_t_h_temperature
+    for:
+      minutes: 10
+    id: kholodno
+    trigger: numeric_state
+  - below: 0
+    entity_id: sensor.datchik_t_h_temperature
+    for:
+      minutes: 10
+    id: moroz
+    trigger: numeric_state
+  - hours: /2
+    id: povtor
+    minutes: 15
+    trigger: time_pattern
+  - id: zviazok
+    trigger: template
+    value_template: '{{ states.sensor.datchik_t_h_temperature is not none and (now()
+      - states.sensor.datchik_t_h_temperature.last_reported).total_seconds() > 14400
+      }}'
+  - entity_id: sensor.datchik_t_h_battery_state
+    id: batareia
+    to: low
+    trigger: state
+  conditions:
+  - condition: or
+    conditions:
+    - condition: trigger
+      id:
+      - prognoz
+      - zviazok
+      - batareia
+    - condition: and
+      conditions:
+      - condition: trigger
+        id:
+        - kholodno
+        - moroz
+      - condition: template
+        note: Не дублювати після рестарту HA або збою хмари
+        value_template: '{{ trigger.from_state.state not in [''unavailable'', ''unknown'']
+          }}'
+    - condition: and
+      conditions:
+      - condition: trigger
+        id: povtor
+      - below: 0
+        condition: numeric_state
+        entity_id: sensor.datchik_t_h_temperature
+  actions:
+  - variables:
+      h: '{{ states(''sensor.datchik_t_h_humidity'') }}'
+      t: '{{ states(''sensor.datchik_t_h_temperature'') }}'
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: prognoz
+      sequence:
+      - action: weather.get_forecasts
+        data:
+          type: hourly
+        response_variable: pr
+        target:
+          entity_id: weather.forecast_golovna
+      - variables:
+          nich: '{{ pr[''weather.forecast_golovna''].forecast[:12] }}'
+          porig: '{{ states(''input_number.balkon_porig_prognozu_morozu'') | float(-12)
+            }}'
+          tmin: '{{ nich | map(attribute=''temperature'') | min }}'
+      - condition: template
+        value_template: '{{ nich | count > 0 and tmin | float(99) <= porig }}'
+      - variables:
+          koly: '{{ ((nich | selectattr(''temperature'', ''eq'', tmin) | first).datetime
+            | as_datetime | as_local).strftime(''%H:%M'') }}'
+      - action: telegram_bot.send_message
+        data:
+          chat_id: 605056541
+          message: "\U0001F976 <b>Балкон</b>: вночі надворі до {{ tmin }} °C (об {{
+            koly }}).\nНа балконі зараз {{ t }} °C, може опуститись нижче нуля. Накрийте
+            або занесіть овочі."
+          parse_mode: html
+    - conditions:
+      - condition: trigger
+        id: kholodno
+      sequence:
+      - action: telegram_bot.send_message
+        data:
+          chat_id: 605056541
+          message: "\U0001F321 <b>Балкон</b>: {{ t }} °C. Близько до нуля, накрийте
+            овочі (надворі {{ state_attr('weather.forecast_golovna', 'temperature')
+            }} °C)."
+          parse_mode: html
+    - conditions:
+      - condition: trigger
+        id:
+        - moroz
+        - povtor
+      sequence:
+      - action: telegram_bot.send_message
+        data:
+          chat_id: 605056541
+          message: '❄️ <b>Балкон: мороз</b>, {{ t }} °C (надворі {{ state_attr(''weather.forecast_golovna'',
+            ''temperature'') }} °C).
+
+            Занесіть овочі в квартиру або утепліть. Нагадуватиму кожні 2 год, поки
+            нижче 0.'
+          parse_mode: html
+    - conditions:
+      - condition: trigger
+        id: zviazok
+      sequence:
+      - action: telegram_bot.send_message
+        data:
+          chat_id: 605056541
+          message: "\U0001F4E1 <b>Балкон</b>: датчик температури мовчить понад 4 год
+            (останнє значення {{ t }} °C). Перевірте батарейку і Wi-Fi або хмару Tuya."
+          parse_mode: html
+    - conditions:
+      - condition: trigger
+        id: batareia
+      sequence:
+      - action: telegram_bot.send_message
+        data:
+          chat_id: 605056541
+          message: "\U0001FAAB <b>Балкон</b>: у датчика температури сідає батарейка.
+            Замініть, щоб не прогавити мороз."
+          parse_mode: html
+  max: 5
+  mode: queued
